@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -63,7 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import dev.nutting.snacktrack.data.local.entity.FoodEntryEntity
+import dev.nutting.snacktrack.data.local.entity.FoodItemWithProduct
 import dev.nutting.snacktrack.data.local.entity.Meal
 import dev.nutting.snacktrack.data.preferences.ProviderType
 import java.io.File
@@ -78,43 +79,45 @@ fun DailySummaryScreen(
     capturesDir: File,
     onNavigateToCapture: () -> Unit,
     onNavigateToManualEntry: () -> Unit,
+    onNavigateToProducts: () -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToEntry: (Long) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsState()
     val isToday = state.selectedDate == LocalDate.now()
 
-    var viewingImageEntry by remember { mutableStateOf<FoodEntryEntity?>(null) }
-    var deletingEntryId by remember { mutableStateOf<Long?>(null) }
+    var viewingImageEntry by remember { mutableStateOf<FoodItemWithProduct?>(null) }
+    var deletingItemId by remember { mutableStateOf<Long?>(null) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showBatchReprocessMenu by remember { mutableStateOf(false) }
 
     // Image viewer dialog
-    viewingImageEntry?.let { entry ->
-        if (entry.imagePath != null) {
+    viewingImageEntry?.let { itemWithProduct ->
+        val imagePath = itemWithProduct.product.nutritionImagePath
+        if (imagePath != null) {
             ImageViewerDialog(
-                imageFile = File(capturesDir, entry.imagePath),
+                imageFile = File(capturesDir, imagePath),
                 onDismiss = { viewingImageEntry = null },
             )
         }
     }
 
-    // Delete confirmation dialog (single entry)
-    deletingEntryId?.let { entryId ->
+    // Delete confirmation dialog (single item)
+    deletingItemId?.let { itemId ->
         AlertDialog(
-            onDismissRequest = { deletingEntryId = null },
+            onDismissRequest = { deletingItemId = null },
             title = { Text("Delete Entry") },
-            text = { Text("Delete this entry and its captured image?") },
+            text = { Text("Remove this entry from your daily log?") },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.deleteEntry(entryId)
-                    deletingEntryId = null
+                    viewModel.deleteItem(itemId)
+                    deletingItemId = null
                 }) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deletingEntryId = null }) {
+                TextButton(onClick = { deletingItemId = null }) {
                     Text("Cancel")
                 }
             },
@@ -186,7 +189,7 @@ fun DailySummaryScreen(
                                         text = { Text(providerLabel) },
                                         onClick = {
                                             showBatchReprocessMenu = false
-                                            viewModel.reprocessSelectedEntries(provider)
+                                            viewModel.reprocessSelectedProducts(provider)
                                         },
                                     )
                                 }
@@ -231,6 +234,12 @@ fun DailySummaryScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = onNavigateToProducts,
+                            modifier = Modifier.semantics { contentDescription = "Browse products" },
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = null)
+                        }
                         IconButton(
                             onClick = onNavigateToSettings,
                             modifier = Modifier.semantics { contentDescription = "Settings" },
@@ -302,8 +311,8 @@ fun DailySummaryScreen(
                 }
 
                 Meal.entries.forEach { meal ->
-                    val entries = state.entriesByMeal[meal]
-                    if (!entries.isNullOrEmpty()) {
+                    val items = state.entriesByMeal[meal]
+                    if (!items.isNullOrEmpty()) {
                         item {
                             Text(
                                 text = meal.displayName(),
@@ -312,18 +321,18 @@ fun DailySummaryScreen(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
                         }
-                        items(entries, key = { it.id }) { entry ->
+                        items(items, key = { it.item.id }) { itemWithProduct ->
                             EntryRow(
-                                entry = entry,
+                                itemWithProduct = itemWithProduct,
                                 capturesDir = capturesDir,
-                                isSelected = entry.id in state.selectedEntryIds,
+                                isSelected = itemWithProduct.item.id in state.selectedEntryIds,
                                 selectionMode = state.selectionMode,
-                                onClick = { onNavigateToEntry(entry.id) },
-                                onLongClick = { viewModel.enterSelectionMode(entry.id) },
-                                onToggleSelect = { viewModel.toggleSelection(entry.id) },
-                                onRetry = { provider -> viewModel.retryEntry(entry.id, provider) },
-                                onViewImage = { viewingImageEntry = entry },
-                                onDelete = { deletingEntryId = entry.id },
+                                onClick = { onNavigateToEntry(itemWithProduct.item.id) },
+                                onLongClick = { viewModel.enterSelectionMode(itemWithProduct.item.id) },
+                                onToggleSelect = { viewModel.toggleSelection(itemWithProduct.item.id) },
+                                onRetry = { provider -> viewModel.retryProduct(itemWithProduct.product.id, provider) },
+                                onViewImage = { viewingImageEntry = itemWithProduct },
+                                onDelete = { deletingItemId = itemWithProduct.item.id },
                             )
                             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                         }
@@ -382,7 +391,7 @@ private fun MacroColumn(label: String, value: Double, unit: String) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
-    entry: FoodEntryEntity,
+    itemWithProduct: FoodItemWithProduct,
     capturesDir: File,
     isSelected: Boolean = false,
     selectionMode: Boolean = false,
@@ -393,6 +402,9 @@ private fun EntryRow(
     onViewImage: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
+    val product = itemWithProduct.product
+    val item = itemWithProduct.item
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -413,11 +425,11 @@ private fun EntryRow(
             )
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics {
-                contentDescription = when (entry.extractionState) {
+                contentDescription = when (product.extractionState) {
                     "QUEUED" -> "Extraction queued"
                     "EXTRACTING" -> "Extracting nutrition data"
-                    "FAILED" -> "Extraction failed: ${entry.extractionError ?: "unknown error"}"
-                    else -> "${entry.productName}, ${(entry.calories * entry.servings).roundToInt()} calories"
+                    "FAILED" -> "Extraction failed: ${product.extractionError ?: "unknown error"}"
+                    else -> "${product.productName}, ${(product.calories * item.servings).roundToInt()} calories"
                 }
             },
         verticalAlignment = Alignment.CenterVertically,
@@ -432,15 +444,16 @@ private fun EntryRow(
             Spacer(modifier = Modifier.width(8.dp))
         }
 
-        // Image thumbnail (tappable to view full image)
-        if (entry.imagePath != null) {
+        // Product image thumbnail (prefer product image, fall back to nutrition image)
+        val thumbnailPath = product.productImagePath ?: product.nutritionImagePath
+        if (thumbnailPath != null) {
             val context = LocalContext.current
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(File(capturesDir, entry.imagePath))
+                    .data(File(capturesDir, thumbnailPath))
                     .size(256)
                     .build(),
-                contentDescription = "Captured nutrition label, tap to view",
+                contentDescription = "Product image, tap to view",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .size(48.dp)
@@ -451,7 +464,7 @@ private fun EntryRow(
         }
 
         Column(modifier = Modifier.weight(1f)) {
-            when (entry.extractionState) {
+            when (product.extractionState) {
                 "QUEUED" -> {
                     Text(
                         text = "Waiting...",
@@ -482,7 +495,7 @@ private fun EntryRow(
                         )
                     }
                     Text(
-                        text = entry.extractionError ?: "Extraction failed",
+                        text = product.extractionError ?: "Extraction failed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -492,15 +505,15 @@ private fun EntryRow(
                 else -> {
                     // null (manual) or ENRICHED — show normal macros
                     Text(
-                        text = entry.productName,
+                        text = product.productName,
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Text(
-                        text = "${(entry.calories * entry.servings).roundToInt()} cal · " +
+                        text = "${(product.calories * item.servings).roundToInt()} cal · " +
                             "P %.1fg · C %.1fg · F %.1fg".format(
-                                entry.proteinGrams * entry.servings,
-                                entry.carbsGrams * entry.servings,
-                                entry.fatGrams * entry.servings,
+                                product.proteinGrams * item.servings,
+                                product.carbsGrams * item.servings,
+                                product.fatGrams * item.servings,
                             ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -510,7 +523,7 @@ private fun EntryRow(
         }
 
         // Action buttons / status indicators
-        when (entry.extractionState) {
+        when (product.extractionState) {
             "QUEUED", "EXTRACTING" -> {
                 CircularProgressIndicator(
                     modifier = Modifier
@@ -521,7 +534,7 @@ private fun EntryRow(
             }
             "FAILED" -> {
                 ProviderRetryButton(
-                    currentProvider = entry.extractionProvider,
+                    currentProvider = product.extractionProvider,
                     onProviderSelected = onRetry,
                 )
             }

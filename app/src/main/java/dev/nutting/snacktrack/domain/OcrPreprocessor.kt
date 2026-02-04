@@ -13,7 +13,9 @@ class OcrPreprocessor {
         private const val TAG = "OcrPreprocessor"
     }
 
-    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val textRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
 
     suspend fun extractText(imageBytes: ByteArray): String {
         val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)

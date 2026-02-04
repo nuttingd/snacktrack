@@ -17,6 +17,11 @@ class NutritionExtractor(
             "servingSize (string or null), calories (integer), proteinGrams (number, one decimal), " +
             "carbsGrams (number, one decimal), fatGrams (number, one decimal). " +
             "If a field cannot be determined, use null. Do not include any text outside the JSON object."
+
+        const val PRODUCT_NAME_PROMPT =
+            "You are a product identifier. Look at the product packaging image and identify the product name. " +
+            "Return ONLY a JSON object with one field: productName (string). " +
+            "Do not include any text outside the JSON object."
     }
 
     suspend fun extract(imageBytes: ByteArray): Result<NutritionExtraction> {
@@ -37,6 +42,24 @@ class NutritionExtractor(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error during extraction", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun extractProductName(imageBytes: ByteArray): Result<NutritionExtraction> {
+        return try {
+            val extraction = provider.extractNutrition(imageBytes, PRODUCT_NAME_PROMPT)
+            Result.success(extraction)
+        } catch (e: ExtractionException) {
+            Log.e(TAG, "Product name extraction error", e)
+            Result.failure(e)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            Log.e(TAG, "Failed to parse LLM response for product name", e)
+            Result.failure(ExtractionException.ParseFailure(e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error during product name extraction", e)
             Result.failure(e)
         }
     }

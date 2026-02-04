@@ -75,6 +75,34 @@ object ImageCompressor {
         }
     }
 
+    fun loadBitmap(context: Context, uri: Uri): Bitmap? {
+        return try {
+            val rotation = readExifRotation(context, uri)
+            val inputStream = context.contentResolver.openInputStream(uri) ?: return null
+            val original = BitmapFactory.decodeStream(inputStream)
+            inputStream.close()
+            if (original == null) return null
+            val rotated = applyRotation(original, rotation)
+            if (rotated !== original) original.recycle()
+            rotated
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to load bitmap: $uri", e)
+            null
+        }
+    }
+
+    fun compressBitmap(
+        bitmap: Bitmap,
+        maxDimension: Int = 1024,
+        jpegQuality: Int = 85,
+    ): ByteArray {
+        val scaled = scaleToFit(bitmap, maxDimension)
+        val outputStream = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, outputStream)
+        if (scaled !== bitmap) scaled.recycle()
+        return outputStream.toByteArray()
+    }
+
     fun downscaleBytes(
         imageBytes: ByteArray,
         maxDimension: Int,

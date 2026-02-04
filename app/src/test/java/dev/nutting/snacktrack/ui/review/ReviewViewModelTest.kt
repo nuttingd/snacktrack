@@ -45,8 +45,7 @@ class ReviewViewModelTest {
 
     @Test
     fun `given extracted data when user adjusts servings to 2 then displayed values double`() = runTest {
-        val dao = db.foodEntryDao()
-        val viewModel = ReviewViewModel(dao)
+        val viewModel = ReviewViewModel(db.productDao(), db.foodItemDao())
         viewModel.prefillFromExtraction(
             NutritionExtraction(
                 productName = "Cheerios",
@@ -61,15 +60,13 @@ class ReviewViewModelTest {
 
         val state = viewModel.uiState.value
         assertEquals(2.0, state.servings, 0.01)
-        // Per-serving values remain the same in the fields
         assertEquals("100", state.calories)
         assertEquals("3.0", state.protein)
     }
 
     @Test
     fun `given extracted data when user edits protein field then new value is preserved`() = runTest {
-        val dao = db.foodEntryDao()
-        val viewModel = ReviewViewModel(dao)
+        val viewModel = ReviewViewModel(db.productDao(), db.foodItemDao())
         viewModel.prefillFromExtraction(
             NutritionExtraction(
                 productName = "Cheerios",
@@ -87,9 +84,8 @@ class ReviewViewModelTest {
     }
 
     @Test
-    fun `given all required fields filled when user saves then entry inserted to dao`() = runTest {
-        val dao = db.foodEntryDao()
-        val viewModel = ReviewViewModel(dao)
+    fun `given all required fields filled when user saves then product and item inserted`() = runTest {
+        val viewModel = ReviewViewModel(db.productDao(), db.foodItemDao())
         viewModel.prefillFromExtraction(
             NutritionExtraction(
                 productName = "Cheerios",
@@ -107,9 +103,9 @@ class ReviewViewModelTest {
         val state = viewModel.uiState.value
         assertTrue(state.isSaved)
 
-        val entries = dao.getEntriesByDate(java.time.LocalDate.now().toString()).first()
-        assertEquals(1, entries.size)
-        assertEquals("Cheerios", entries[0].productName)
-        assertEquals(100, entries[0].calories)
+        val items = db.foodItemDao().getItemsWithProductByDate(java.time.LocalDate.now().toString()).first()
+        assertEquals(1, items.size)
+        assertEquals("Cheerios", items[0].product.productName)
+        assertEquals(100, items[0].product.calories)
     }
 }

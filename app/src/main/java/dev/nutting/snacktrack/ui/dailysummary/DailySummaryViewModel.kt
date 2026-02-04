@@ -4,8 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.util.Log
 import dev.nutting.snacktrack.data.local.dao.DailyTotals
-import dev.nutting.snacktrack.data.local.dao.FoodEntryDao
-import dev.nutting.snacktrack.data.local.entity.FoodEntryEntity
+import dev.nutting.snacktrack.data.local.dao.FoodItemDao
+import dev.nutting.snacktrack.data.local.dao.ProductDao
+import dev.nutting.snacktrack.data.local.entity.FoodItemWithProduct
 import dev.nutting.snacktrack.data.local.entity.Meal
 import dev.nutting.snacktrack.data.local.model.LocalModelStore
 import dev.nutting.snacktrack.data.preferences.ProviderType
@@ -25,14 +26,15 @@ import java.time.format.DateTimeFormatter
 data class DailySummaryUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val dailyTotals: DailyTotals = DailyTotals(0, 0.0, 0.0, 0.0),
-    val entriesByMeal: Map<Meal, List<FoodEntryEntity>> = emptyMap(),
+    val entriesByMeal: Map<Meal, List<FoodItemWithProduct>> = emptyMap(),
     val isEmpty: Boolean = true,
     val selectedEntryIds: Set<Long> = emptySet(),
     val selectionMode: Boolean = false,
 )
 
 class DailySummaryViewModel(
-    private val foodEntryDao: FoodEntryDao,
+    private val foodItemDao: FoodItemDao,
+    private val productDao: ProductDao,
     private val extractionProcessor: ExtractionProcessor,
     private val capturesDir: File,
     private val serverConfigDataStore: ServerConfigDataStore,
@@ -54,13 +56,13 @@ class DailySummaryViewModel(
         viewModelScope.launch {
             val dateString = _uiState.value.selectedDate.format(DATE_FORMAT)
             combine(
-                foodEntryDao.getEntriesByDate(dateString),
-                foodEntryDao.getDailyTotals(dateString),
-            ) { entries, totals ->
-                val grouped = entries
-                    .groupBy { entry ->
+                foodItemDao.getItemsWithProductByDate(dateString),
+                foodItemDao.getDailyTotals(dateString),
+            ) { items, totals ->
+                val grouped = items
+                    .groupBy { itemWithProduct ->
                         try {
-                            Meal.valueOf(entry.meal)
+                            Meal.valueOf(itemWithProduct.item.meal)
                         } catch (_: IllegalArgumentException) {
                             Meal.SNACK
                         }
@@ -72,7 +74,7 @@ class DailySummaryViewModel(
                     selectedDate = current.selectedDate,
                     dailyTotals = totals,
                     entriesByMeal = grouped,
-                    isEmpty = entries.isEmpty(),
+                    isEmpty = items.isEmpty(),
                     selectedEntryIds = current.selectedEntryIds,
                     selectionMode = current.selectionMode,
                 )
@@ -98,10 +100,10 @@ class DailySummaryViewModel(
         }
     }
 
-    fun retryEntry(entryId: Long, provider: ProviderType) {
+    fun retryProduct(productId: Long, provider: ProviderType) {
         viewModelScope.launch {
             val modelName = resolveCurrentModelName(provider)
-            foodEntryDao.requeueEntry(entryId, provider.name, modelName, System.currentTimeMillis())
+            productDao.requeueProduct(productId, provider.name, modelName, System.currentTimeMillis())
         }
     }
 
@@ -115,16 +117,16 @@ class DailySummaryViewModel(
         }
     }
 
-    fun enterSelectionMode(entryId: Long) {
-        _uiState.update { it.copy(selectionMode = true, selectedEntryIds = setOf(entryId)) }
+    fun enterSelectionMode(itemId: Long) {
+        _uiState.update { it.copy(selectionMode = true, selectedEntryIds = setOf(itemId)) }
     }
 
-    fun toggleSelection(entryId: Long) {
+    fun toggleSelection(itemId: Long) {
         _uiState.update { state ->
-            val newSet = if (entryId in state.selectedEntryIds) {
-                state.selectedEntryIds - entryId
+            val newSet = if (itemId in state.selectedEntryIds) {
+                state.selectedEntryIds - itemId
             } else {
-                state.selectedEntryIds + entryId
+                state.selectedEntryIds + itemId
             }
             if (newSet.isEmpty()) {
                 state.copy(selectionMode = false, selectedEntryIds = emptySet())
@@ -136,7 +138,7 @@ class DailySummaryViewModel(
 
     fun selectAll() {
         _uiState.update { state ->
-            val allIds = state.entriesByMeal.values.flatten().map { it.id }.toSet()
+            val allIds = state.entriesByMeal.values.flatten().map { it.item.id }.toSet()
             state.copy(selectedEntryIds = allIds)
         }
     }
@@ -149,45 +151,52 @@ class DailySummaryViewModel(
         viewModelScope.launch {
             val ids = _uiState.value.selectedEntryIds.toList()
             for (id in ids) {
-                val entry = foodEntryDao.getEntryById(id) ?: continue
-                extractionProcessor.cancelEntry(id)
-                if (entry.imagePath != null) {
-                    val imageFile = File(capturesDir, entry.imagePath)
-                    if (imageFile.exists()) {
-                        imageFile.delete()
-                        Log.d("DailySummaryVM", "Deleted image: ${entry.imagePath}")
-                    }
-                }
-                foodEntryDao.deleteEntry(id)
+                foodItemDao.deleteItem(id)
             }
             _uiState.update { it.copy(selectionMode = false, selectedEntryIds = emptySet()) }
         }
     }
 
-    fun reprocessSelectedEntries(provider: ProviderType) {
+    fun reprocessSelectedProducts(provider: ProviderType) {
         viewModelScope.launch {
             val modelName = resolveCurrentModelName(provider)
-            val ids = _uiState.value.selectedEntryIds.toList()
-            for (id in ids) {
-                foodEntryDao.requeueEntry(id, provider.name, modelName, System.currentTimeMillis())
+            // Collect unique product IDs from selected items
+            val productIds = _uiState.value.entriesByMeal.values.flatten()
+                .filter { it.item.id in _uiState.value.selectedEntryIds }
+                .map { it.product.id }
+                .distinct()
+            for (productId in productIds) {
+                productDao.requeueProduct(productId, provider.name, modelName, System.currentTimeMillis())
             }
             _uiState.update { it.copy(selectionMode = false, selectedEntryIds = emptySet()) }
         }
     }
 
-    fun deleteEntry(entryId: Long) {
+    fun deleteItem(itemId: Long) {
         viewModelScope.launch {
-            val entry = foodEntryDao.getEntryById(entryId) ?: return@launch
-            // Cancel if this entry is being processed (any state — handles race conditions)
-            extractionProcessor.cancelEntry(entryId)
-            if (entry.imagePath != null) {
-                val imageFile = File(capturesDir, entry.imagePath)
+            foodItemDao.deleteItem(itemId)
+        }
+    }
+
+    fun deleteProduct(productId: Long) {
+        viewModelScope.launch {
+            extractionProcessor.cancelProduct(productId)
+            val product = productDao.getProductById(productId) ?: return@launch
+            if (product.nutritionImagePath != null) {
+                val imageFile = File(capturesDir, product.nutritionImagePath)
                 if (imageFile.exists()) {
                     imageFile.delete()
-                    Log.d("DailySummaryVM", "Deleted image: ${entry.imagePath}")
+                    Log.d("DailySummaryVM", "Deleted nutrition image: ${product.nutritionImagePath}")
                 }
             }
-            foodEntryDao.deleteEntry(entryId)
+            if (product.productImagePath != null) {
+                val productFile = File(capturesDir, product.productImagePath)
+                if (productFile.exists()) {
+                    productFile.delete()
+                    Log.d("DailySummaryVM", "Deleted product image: ${product.productImagePath}")
+                }
+            }
+            productDao.deleteProduct(productId)
         }
     }
 }

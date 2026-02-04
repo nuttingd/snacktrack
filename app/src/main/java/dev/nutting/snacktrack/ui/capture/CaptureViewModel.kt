@@ -4,18 +4,24 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.nutting.snacktrack.data.local.dao.FoodEntryDao
+import dev.nutting.snacktrack.data.local.dao.FoodItemDao
+import dev.nutting.snacktrack.data.local.dao.ProductDao
 import dev.nutting.snacktrack.data.local.entity.EntrySource
-import dev.nutting.snacktrack.data.local.entity.FoodEntryEntity
+import dev.nutting.snacktrack.data.local.entity.FoodItemEntity
 import dev.nutting.snacktrack.data.local.entity.Meal
+import dev.nutting.snacktrack.data.local.entity.ProductEntity
 import dev.nutting.snacktrack.data.local.model.DownloadStatus
 import dev.nutting.snacktrack.data.local.model.LocalModelStore
 import dev.nutting.snacktrack.data.preferences.ProviderType
 import dev.nutting.snacktrack.data.preferences.ServerConfigDataStore
+import dev.nutting.snacktrack.domain.DocumentPreprocessor
 import dev.nutting.snacktrack.util.ImageCompressor
 import dev.nutting.snacktrack.util.nearestMeal
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -23,6 +29,20 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+
+enum class CaptureStep {
+    BARCODE_SCAN,
+    PRODUCT_IMAGE,
+    NUTRITION_IMAGE,
+}
+
+data class CaptureSession(
+    val step: CaptureStep = CaptureStep.BARCODE_SCAN,
+    val scannedUpc: String? = null,
+    val productImageFilename: String? = null,
+    val nutritionImageFilename: String? = null,
+    val isProcessing: Boolean = false,
+)
 
 data class ProviderModelOption(
     val provider: ProviderType,
@@ -44,10 +64,13 @@ data class CaptureUiState(
     val lastCaptureTimestamp: Long? = null,
     val errorMessage: String? = null,
     val providerModelOptions: List<ProviderModelOption> = emptyList(),
+    val captureSession: CaptureSession = CaptureSession(),
+    val matchedProduct: ProductEntity? = null,
 )
 
 class CaptureViewModel(
-    private val foodEntryDao: FoodEntryDao,
+    private val productDao: ProductDao,
+    private val foodItemDao: FoodItemDao,
     private val capturesDir: File,
     private val serverConfigDataStore: ServerConfigDataStore,
     private val localModelStore: LocalModelStore,
@@ -59,6 +82,9 @@ class CaptureViewModel(
 
     private val _uiState = MutableStateFlow(CaptureUiState())
     val uiState: StateFlow<CaptureUiState> = _uiState.asStateFlow()
+
+    private val _navigateBack = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val navigateBack: SharedFlow<Unit> = _navigateBack.asSharedFlow()
 
     init {
         viewModelScope.launch {
@@ -152,34 +178,118 @@ class CaptureViewModel(
         _uiState.update { it.copy(selectedMeal = meal) }
     }
 
-    fun onImageCaptured(uri: Uri, appContext: android.content.Context) {
+    fun onBarcodeDetected(rawValue: String, format: Int) {
+        val session = _uiState.value.captureSession
+        if (session.isProcessing) return
+
+        _uiState.update {
+            it.copy(captureSession = it.captureSession.copy(isProcessing = true))
+        }
+
+        viewModelScope.launch {
+            try {
+                Log.d(TAG, "Barcode detected: $rawValue (format=$format)")
+                val existingProduct = productDao.getProductByUpc(rawValue)
+
+                if (existingProduct != null && existingProduct.extractionState == "ENRICHED") {
+                    // Known enriched product: show serving prompt instead of inserting immediately
+                    Log.i(TAG, "Known product matched: ${existingProduct.id} (UPC $rawValue), showing serving prompt")
+                    _uiState.update {
+                        it.copy(matchedProduct = existingProduct)
+                        // isProcessing stays true to block scanner while dialog is shown
+                    }
+                } else {
+                    // New or non-enriched product: advance to PRODUCT_IMAGE step
+                    Log.d(TAG, "New/non-enriched product UPC $rawValue, advancing to PRODUCT_IMAGE")
+                    _uiState.update {
+                        it.copy(
+                            captureSession = it.captureSession.copy(
+                                step = CaptureStep.PRODUCT_IMAGE,
+                                scannedUpc = rawValue,
+                                isProcessing = false,
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to process barcode $rawValue", e)
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Failed to process barcode.",
+                        captureSession = it.captureSession.copy(isProcessing = false),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onProductImageCaptured(uri: Uri, appContext: android.content.Context) {
         viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
-                val filename = "capture_$now.jpg"
+                val filename = "product_$now.jpg"
                 val destFile = File(capturesDir, filename)
 
-                // Save at full resolution; downscaling happens at extraction time
-                val state = _uiState.value
-                val imageBytes = ImageCompressor.compressToBytes(appContext, uri)
-                if (imageBytes == null) {
+                val bitmap = ImageCompressor.loadBitmap(appContext, uri)
+                if (bitmap == null) {
                     _uiState.update { it.copy(errorMessage = "Failed to process image.") }
                     return@launch
                 }
+                val processed = DocumentPreprocessor.preprocess(bitmap)
+                val imageBytes = ImageCompressor.compressBitmap(processed)
+                if (processed !== bitmap) processed.recycle()
+                bitmap.recycle()
                 destFile.writeBytes(imageBytes)
 
-                val entry = FoodEntryEntity(
-                    date = state.selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
-                    meal = state.selectedMeal.name,
+                Log.d(TAG, "Product image saved: $filename")
+                _uiState.update {
+                    it.copy(
+                        captureSession = it.captureSession.copy(
+                            productImageFilename = filename,
+                            step = CaptureStep.NUTRITION_IMAGE,
+                        ),
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to save product image", e)
+                _uiState.update { it.copy(errorMessage = "Failed to save product image.") }
+            }
+        }
+    }
+
+    fun onNutritionImageCaptured(uri: Uri, appContext: android.content.Context) {
+        viewModelScope.launch {
+            try {
+                val now = System.currentTimeMillis()
+                val filename = "nutrition_$now.jpg"
+                val destFile = File(capturesDir, filename)
+
+                val bitmap = ImageCompressor.loadBitmap(appContext, uri)
+                if (bitmap == null) {
+                    _uiState.update { it.copy(errorMessage = "Failed to process image.") }
+                    return@launch
+                }
+                val processed = DocumentPreprocessor.preprocess(bitmap)
+                val imageBytes = ImageCompressor.compressBitmap(processed)
+                if (processed !== bitmap) processed.recycle()
+                bitmap.recycle()
+                destFile.writeBytes(imageBytes)
+
+                val state = _uiState.value
+                val session = state.captureSession
+                Log.d(TAG, "Nutrition image saved: $filename, creating product + item")
+
+                val product = ProductEntity(
                     productName = "",
                     servingSize = null,
-                    servings = 1.0,
                     calories = 0,
                     proteinGrams = 0.0,
                     carbsGrams = 0.0,
                     fatGrams = 0.0,
+                    upc = session.scannedUpc,
+                    productImagePath = session.productImageFilename,
+                    nutritionImagePath = filename,
                     source = EntrySource.LABEL_SCAN.name,
-                    imagePath = filename,
                     extractionState = "QUEUED",
                     extractionProvider = state.selectedProvider?.name,
                     extractionModel = state.selectedModel.ifEmpty { null },
@@ -189,20 +299,90 @@ class CaptureViewModel(
                     createdAt = now,
                     updatedAt = now,
                 )
-                foodEntryDao.insertEntry(entry)
-                Log.i(TAG, "Entry created with image $filename for ${state.selectedDate} / ${state.selectedMeal}")
+                val productId = productDao.insertProduct(product)
+
+                val item = FoodItemEntity(
+                    productId = productId,
+                    date = state.selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                    meal = state.selectedMeal.name,
+                    servings = 1.0,
+                    createdAt = now,
+                    updatedAt = now,
+                )
+                foodItemDao.insertItem(item)
+                Log.i(TAG, "Product $productId + item created, nutrition=$filename, upc=${session.scannedUpc}")
 
                 _uiState.update {
                     it.copy(
                         captureCount = it.captureCount + 1,
                         lastCaptureTimestamp = now,
+                        captureSession = CaptureSession(),
                         errorMessage = null,
                     )
                 }
+                _navigateBack.tryEmit(Unit)
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to create entry from capture", e)
+                Log.e(TAG, "Failed to save nutrition image", e)
                 _uiState.update { it.copy(errorMessage = "Failed to save capture.") }
             }
+        }
+    }
+
+    fun onSkipBarcode() {
+        _uiState.update {
+            it.copy(
+                captureSession = it.captureSession.copy(
+                    step = CaptureStep.PRODUCT_IMAGE,
+                    scannedUpc = null,
+                ),
+            )
+        }
+    }
+
+    fun onBackPressed() {
+        val session = _uiState.value.captureSession
+        val previousStep = when (session.step) {
+            CaptureStep.NUTRITION_IMAGE -> CaptureStep.PRODUCT_IMAGE
+            CaptureStep.PRODUCT_IMAGE -> CaptureStep.BARCODE_SCAN
+            CaptureStep.BARCODE_SCAN -> return // Should not happen; outer nav handles this
+        }
+        _uiState.update {
+            it.copy(captureSession = it.captureSession.copy(step = previousStep))
+        }
+    }
+
+    fun confirmMatchedProduct(servings: Double) {
+        val product = _uiState.value.matchedProduct ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val state = _uiState.value
+            val item = FoodItemEntity(
+                productId = product.id,
+                date = state.selectedDate.format(DateTimeFormatter.ISO_LOCAL_DATE),
+                meal = state.selectedMeal.name,
+                servings = servings,
+                createdAt = now,
+                updatedAt = now,
+            )
+            foodItemDao.insertItem(item)
+            Log.i(TAG, "Confirmed matched product ${product.id} with servings=$servings")
+            _uiState.update {
+                it.copy(
+                    matchedProduct = null,
+                    captureCount = it.captureCount + 1,
+                    lastCaptureTimestamp = now,
+                )
+            }
+            _navigateBack.tryEmit(Unit)
+        }
+    }
+
+    fun dismissMatchedProduct() {
+        _uiState.update {
+            it.copy(
+                matchedProduct = null,
+                captureSession = it.captureSession.copy(isProcessing = false),
+            )
         }
     }
 

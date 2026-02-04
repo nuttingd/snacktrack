@@ -124,6 +124,9 @@ dependencies {
     // ML Kit Text Recognition (OCR for OCR+LLM provider)
     implementation("com.google.mlkit:text-recognition:16.0.1")
 
+    // ML Kit Barcode Scanning (bundled, for barcode capture flow)
+    implementation("com.google.mlkit:barcode-scanning:17.3.0")
+
     // Play Services coroutines (for .await() on ML Kit Task)
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 

@@ -1,8 +1,8 @@
 package dev.nutting.snacktrack.domain
 
 import android.util.Log
-import dev.nutting.snacktrack.data.local.dao.FoodEntryDao
-import dev.nutting.snacktrack.data.local.entity.FoodEntryEntity
+import dev.nutting.snacktrack.data.local.dao.ProductDao
+import dev.nutting.snacktrack.data.local.entity.ProductEntity
 import dev.nutting.snacktrack.data.local.model.LocalModelStore
 import dev.nutting.snacktrack.data.preferences.ProviderType
 import dev.nutting.snacktrack.data.preferences.ServerConfigDataStore
@@ -21,7 +21,7 @@ import dev.nutting.snacktrack.util.ImageCompressor
 import java.io.File
 
 class ExtractionProcessor(
-    private val foodEntryDao: FoodEntryDao,
+    private val productDao: ProductDao,
     private val nutritionExtractorFactory: (ProviderType) -> NutritionExtractor,
     private val capturesDir: File,
     private val defaultProvider: suspend () -> ProviderType,
@@ -35,56 +35,56 @@ class ExtractionProcessor(
         private const val TAG = "ExtractionProcessor"
     }
 
-    private val _currentEntryId = MutableStateFlow<Long?>(null)
-    val currentEntryId: StateFlow<Long?> = _currentEntryId.asStateFlow()
+    private val _currentProductId = MutableStateFlow<Long?>(null)
+    val currentProductId: StateFlow<Long?> = _currentProductId.asStateFlow()
 
     private var processingJob: Job? = null
-    private var currentEntryJob: Job? = null
+    private var currentProductJob: Job? = null
 
     fun start(scope: CoroutineScope) {
         processingJob = scope.launch {
-            // Reset any entries stuck in EXTRACTING from a previous app kill
-            val resetCount = foodEntryDao.getExtractingCount()
+            // Reset any products stuck in EXTRACTING from a previous app kill
+            val resetCount = productDao.getExtractingCount()
             if (resetCount > 0) {
-                Log.w(TAG, "Resetting $resetCount stuck EXTRACTING entries to QUEUED")
-                foodEntryDao.resetStuckExtractions()
+                Log.w(TAG, "Resetting $resetCount stuck EXTRACTING products to QUEUED")
+                productDao.resetStuckExtractions()
             }
 
-            foodEntryDao.getQueuedEntries().collectLatest { queuedEntries ->
-                for (entry in queuedEntries) {
-                    // Verify the entry still exists before processing
-                    val current = foodEntryDao.getEntryById(entry.id) ?: continue
+            productDao.getQueuedProducts().collectLatest { queuedProducts ->
+                for (product in queuedProducts) {
+                    // Verify the product still exists before processing
+                    val current = productDao.getProductById(product.id) ?: continue
                     if (current.extractionState != "QUEUED") continue
 
-                    currentEntryJob = launch {
-                        processEntry(entry)
+                    currentProductJob = launch {
+                        processProduct(product)
                     }
-                    currentEntryJob?.join()
+                    currentProductJob?.join()
                 }
             }
         }
     }
 
     /**
-     * Cancel processing of a specific entry. If that entry is currently being
+     * Cancel processing of a specific product. If that product is currently being
      * processed, cancels the extraction job. Also cancels the LLM engine if
      * a local provider is in use.
      */
-    fun cancelEntry(entryId: Long) {
-        if (_currentEntryId.value == entryId) {
-            currentEntryJob?.cancel()
+    fun cancelProduct(productId: Long) {
+        if (_currentProductId.value == productId) {
+            currentProductJob?.cancel()
             localInferenceProvider.cancel()
-            _currentEntryId.value = null
-            Log.i(TAG, "Cancelled processing of entry $entryId")
+            _currentProductId.value = null
+            Log.i(TAG, "Cancelled processing of product $productId")
         }
     }
 
-    private suspend fun processEntry(entry: FoodEntryEntity) {
-        val useOcr = entry.ocrPreprocessed != 0
+    private suspend fun processProduct(product: ProductEntity) {
+        val useOcr = product.ocrPreprocessed != 0
 
-        val provider = if (entry.extractionProvider != null) {
+        val provider = if (product.extractionProvider != null) {
             try {
-                ProviderType.valueOf(entry.extractionProvider)
+                ProviderType.valueOf(product.extractionProvider)
             } catch (_: IllegalArgumentException) {
                 defaultProvider()
             }
@@ -93,17 +93,17 @@ class ExtractionProcessor(
         }
 
         val now = System.currentTimeMillis()
-        val modelName = entry.extractionModel
-        foodEntryDao.markExtracting(entry.id, provider.name, modelName, now)
-        _currentEntryId.value = entry.id
-        Log.d(TAG, "Processing entry ${entry.id} with provider $provider, model=$modelName, ocr=$useOcr")
+        val modelName = product.extractionModel
+        productDao.markExtracting(product.id, provider.name, modelName, now)
+        _currentProductId.value = product.id
+        Log.d(TAG, "Processing product ${product.id} with provider $provider, model=$modelName, ocr=$useOcr")
 
         try {
             // Ensure model is loaded for local provider
             if (provider == ProviderType.LOCAL) {
                 val config = serverConfigDataStore.config.first()
 
-                // Try to resolve model from entry, fall back to global config
+                // Try to resolve model from product, fall back to global config
                 val model = if (modelName != null) {
                     val models = localModelStore.models.first()
                     models.find { it.name == modelName }
@@ -117,39 +117,55 @@ class ExtractionProcessor(
                     // Backward compat: fall back to global active model
                     val modelId = config.activeLocalModelId
                     if (modelId == null) {
-                        foodEntryDao.failEntry(entry.id, "No local model selected. Go to Settings → Manage Models.", now)
-                        Log.e(TAG, "Entry ${entry.id}: no active local model")
+                        productDao.failProduct(product.id, "No local model selected. Go to Settings → Manage Models.", now)
+                        Log.e(TAG, "Product ${product.id}: no active local model")
                         return
                     }
                     localModelStore.getById(modelId)
                 }
 
                 if (resolvedModel == null) {
-                    foodEntryDao.failEntry(entry.id, "Selected model not found.", now)
-                    Log.e(TAG, "Entry ${entry.id}: model not found")
+                    productDao.failProduct(product.id, "Selected model not found.", now)
+                    Log.e(TAG, "Product ${product.id}: model not found")
                     return
                 }
                 localInferenceProvider.ensureModelLoaded(resolvedModel, apkPath, config.gpuOffloadPercent)
             }
 
-            val imagePath = entry.imagePath
-            if (imagePath == null) {
-                foodEntryDao.failEntry(entry.id, "Captured image not found", now)
-                Log.e(TAG, "Entry ${entry.id} has no imagePath")
+            val nutritionImagePath = product.nutritionImagePath
+            if (nutritionImagePath == null) {
+                productDao.failProduct(product.id, "Captured image not found", now)
+                Log.e(TAG, "Product ${product.id} has no nutritionImagePath")
                 return
             }
 
-            val imageFile = File(capturesDir, imagePath)
+            val imageFile = File(capturesDir, nutritionImagePath)
             if (!imageFile.exists()) {
-                foodEntryDao.failEntry(entry.id, "Captured image not found", now)
+                productDao.failProduct(product.id, "Captured image not found", now)
                 Log.e(TAG, "Image file not found: ${imageFile.absolutePath}")
                 return
             }
 
             val rawBytes = imageFile.readBytes()
-            val captureRes = entry.captureResolution ?: 1024
+            val captureRes = product.captureResolution ?: 1024
             val imageBytes = ImageCompressor.downscaleBytes(rawBytes, captureRes)
             val extractor = nutritionExtractorFactory(provider)
+
+            // Dual-image: extract product name from product image, nutrition from nutrition image
+            val productNameFromImage = if (product.productImagePath != null) {
+                val productFile = File(capturesDir, product.productImagePath)
+                if (productFile.exists()) {
+                    val productRaw = productFile.readBytes()
+                    val productBytes = ImageCompressor.downscaleBytes(productRaw, captureRes)
+                    val nameResult = extractor.extractProductName(productBytes)
+                    nameResult.getOrNull()?.productName
+                } else {
+                    Log.w(TAG, "Product image file not found: ${productFile.absolutePath}")
+                    null
+                }
+            } else {
+                null
+            }
 
             val result = if (useOcr) {
                 val ocrText = ocrPreprocessor.extractText(imageBytes)
@@ -158,17 +174,26 @@ class ExtractionProcessor(
                 extractor.extract(imageBytes)
             }
 
-            // Verify entry still exists before writing results (may have been deleted)
-            if (foodEntryDao.getEntryById(entry.id) == null) {
-                Log.w(TAG, "Entry ${entry.id} was deleted during extraction, skipping result")
+            // Merge product name from product image if available
+            val mergedResult = if (productNameFromImage != null) {
+                result.map { extraction ->
+                    extraction.copy(productName = productNameFromImage)
+                }
+            } else {
+                result
+            }
+
+            // Verify product still exists before writing results (may have been deleted)
+            if (productDao.getProductById(product.id) == null) {
+                Log.w(TAG, "Product ${product.id} was deleted during extraction, skipping result")
                 return
             }
 
             val completedAt = System.currentTimeMillis()
-            result.fold(
+            mergedResult.fold(
                 onSuccess = { extraction ->
-                    foodEntryDao.enrichEntry(
-                        id = entry.id,
+                    productDao.enrichProduct(
+                        id = product.id,
                         productName = extraction.productName ?: "",
                         servingSize = extraction.servingSize,
                         calories = extraction.calories ?: 0,
@@ -177,35 +202,35 @@ class ExtractionProcessor(
                         fatGrams = extraction.fatGrams ?: 0.0,
                         updatedAt = completedAt,
                     )
-                    Log.i(TAG, "Entry ${entry.id} enriched: ${extraction.productName}")
+                    Log.i(TAG, "Product ${product.id} enriched: ${extraction.productName}")
                 },
                 onFailure = { error ->
-                    foodEntryDao.failEntry(
-                        entry.id,
+                    productDao.failProduct(
+                        product.id,
                         error.message ?: "Extraction failed",
                         completedAt,
                     )
-                    Log.e(TAG, "Entry ${entry.id} failed: ${error.message}", error)
+                    Log.e(TAG, "Product ${product.id} failed: ${error.message}", error)
                 },
             )
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
-                foodEntryDao.failEntry(entry.id, "Cancelled", System.currentTimeMillis())
-                Log.i(TAG, "Entry ${entry.id} cancelled")
+                productDao.failProduct(product.id, "Cancelled", System.currentTimeMillis())
+                Log.i(TAG, "Product ${product.id} cancelled")
             }
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Unexpected error processing entry ${entry.id}", e)
-            // Entry may have been deleted — check before writing failure
-            if (foodEntryDao.getEntryById(entry.id) != null) {
-                foodEntryDao.failEntry(
-                    entry.id,
+            Log.e(TAG, "Unexpected error processing product ${product.id}", e)
+            // Product may have been deleted — check before writing failure
+            if (productDao.getProductById(product.id) != null) {
+                productDao.failProduct(
+                    product.id,
                     "Extraction failed unexpectedly",
                     System.currentTimeMillis(),
                 )
             }
         } finally {
-            _currentEntryId.value = null
+            _currentProductId.value = null
         }
     }
 }

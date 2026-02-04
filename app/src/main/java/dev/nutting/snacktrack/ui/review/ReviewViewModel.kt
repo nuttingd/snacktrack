@@ -2,10 +2,12 @@ package dev.nutting.snacktrack.ui.review
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.nutting.snacktrack.data.local.dao.FoodEntryDao
+import dev.nutting.snacktrack.data.local.dao.FoodItemDao
+import dev.nutting.snacktrack.data.local.dao.ProductDao
 import dev.nutting.snacktrack.data.local.entity.EntrySource
-import dev.nutting.snacktrack.data.local.entity.FoodEntryEntity
+import dev.nutting.snacktrack.data.local.entity.FoodItemEntity
 import dev.nutting.snacktrack.data.local.entity.Meal
+import dev.nutting.snacktrack.data.local.entity.ProductEntity
 import dev.nutting.snacktrack.data.local.model.LocalModelStore
 import dev.nutting.snacktrack.data.preferences.ProviderType
 import dev.nutting.snacktrack.data.preferences.ServerConfigDataStore
@@ -37,7 +39,8 @@ data class ReviewUiState(
     val validationErrors: Map<String, String> = emptyMap(),
     val isSaved: Boolean = false,
     val isEditMode: Boolean = false,
-    val editEntryId: Long? = null,
+    val editItemId: Long? = null,
+    val editProductId: Long? = null,
     val isDeleted: Boolean = false,
     // Extraction state fields
     val extractionState: String? = null,
@@ -61,7 +64,8 @@ data class ReviewUiState(
 )
 
 class ReviewViewModel(
-    private val foodEntryDao: FoodEntryDao,
+    private val productDao: ProductDao,
+    private val foodItemDao: FoodItemDao? = null,
     private val localInferenceProvider: LocalInferenceProvider? = null,
     private val extractionProcessor: ExtractionProcessor? = null,
     private val capturesDir: File? = null,
@@ -98,29 +102,49 @@ class ReviewViewModel(
         }
     }
 
-    fun loadEntry(entryId: Long) {
+    fun prefillFromProductId(productId: Long) {
         viewModelScope.launch {
-            foodEntryDao.getEntryByIdFlow(entryId).filterNotNull().collect { entry ->
-                val state = entry.extractionState
+            val product = productDao.getProductById(productId) ?: return@launch
+            _uiState.update {
+                it.copy(
+                    editProductId = product.id,
+                    productName = product.productName,
+                    servingSize = product.servingSize ?: "",
+                    calories = product.calories.toString(),
+                    protein = "%.1f".format(product.proteinGrams),
+                    carbs = "%.1f".format(product.carbsGrams),
+                    fat = "%.1f".format(product.fatGrams),
+                )
+            }
+            validate()
+        }
+    }
 
-                // Update extraction-related state on every emission
+    fun loadEntry(itemId: Long) {
+        viewModelScope.launch {
+            val item = foodItemDao?.getItemById(itemId) ?: return@launch
+            productDao.getProductByIdFlow(item.productId).filterNotNull().collect { product ->
+                val state = product.extractionState
+
                 _uiState.update {
                     it.copy(
                         isEditMode = true,
-                        editEntryId = entry.id,
+                        editItemId = item.id,
+                        editProductId = product.id,
                         extractionState = state,
-                        extractionError = entry.extractionError,
-                        extractionProvider = entry.extractionProvider,
-                        extractionModel = entry.extractionModel,
-                        ocrPreprocessed = entry.ocrPreprocessed != 0,
-                        gpuOffloadPercent = entry.gpuOffloadPercent,
-                        captureResolution = entry.captureResolution,
-                        imagePath = entry.imagePath,
-                        entryDate = entry.date,
-                        entryCreatedAt = entry.createdAt,
-                        entryUpdatedAt = entry.updatedAt,
-                        meal = try { Meal.valueOf(entry.meal) } catch (_: Exception) { Meal.SNACK },
-                        source = try { EntrySource.valueOf(entry.source) } catch (_: Exception) { EntrySource.MANUAL },
+                        extractionError = product.extractionError,
+                        extractionProvider = product.extractionProvider,
+                        extractionModel = product.extractionModel,
+                        ocrPreprocessed = product.ocrPreprocessed != 0,
+                        gpuOffloadPercent = product.gpuOffloadPercent,
+                        captureResolution = product.captureResolution,
+                        imagePath = product.nutritionImagePath,
+                        entryDate = item.date,
+                        entryCreatedAt = item.createdAt,
+                        entryUpdatedAt = product.updatedAt,
+                        meal = try { Meal.valueOf(item.meal) } catch (_: Exception) { Meal.SNACK },
+                        source = try { EntrySource.valueOf(product.source) } catch (_: Exception) { EntrySource.MANUAL },
+                        servings = item.servings,
                     )
                 }
 
@@ -129,27 +153,26 @@ class ReviewViewModel(
                         stopProgressTracking()
                     }
                     "EXTRACTING" -> {
-                        startProgressTracking(entry.extractionProvider)
+                        startProgressTracking(product.extractionProvider)
                     }
                     "ENRICHED" -> {
                         stopProgressTracking()
                         if (!formPrefilled) {
-                            prefillFormFromEntry(entry)
+                            prefillFormFromProduct(product)
                             formPrefilled = true
                         }
                     }
                     "FAILED" -> {
                         stopProgressTracking()
                         if (!formPrefilled) {
-                            prefillFormFromEntry(entry)
+                            prefillFormFromProduct(product)
                             formPrefilled = true
                         }
                     }
                     else -> {
-                        // null (manual entry) or unknown
                         stopProgressTracking()
                         if (!formPrefilled) {
-                            prefillFormFromEntry(entry)
+                            prefillFormFromProduct(product)
                             formPrefilled = true
                         }
                     }
@@ -158,25 +181,23 @@ class ReviewViewModel(
         }
     }
 
-    private fun prefillFormFromEntry(entry: FoodEntryEntity) {
+    private fun prefillFormFromProduct(product: ProductEntity) {
         _uiState.update {
             it.copy(
-                productName = entry.productName,
-                servingSize = entry.servingSize ?: "",
-                servings = entry.servings,
-                calories = entry.calories.toString(),
-                protein = "%.1f".format(entry.proteinGrams),
-                carbs = "%.1f".format(entry.carbsGrams),
-                fat = "%.1f".format(entry.fatGrams),
+                productName = product.productName,
+                servingSize = product.servingSize ?: "",
+                calories = product.calories.toString(),
+                protein = "%.1f".format(product.proteinGrams),
+                carbs = "%.1f".format(product.carbsGrams),
+                fat = "%.1f".format(product.fatGrams),
             )
         }
         validate()
     }
 
     private fun startProgressTracking(provider: String?) {
-        if (timerJob != null) return // already tracking
+        if (timerJob != null) return
 
-        // Timer — compute from entry updatedAt (set when extraction was queued/requeued)
         timerJob = viewModelScope.launch {
             val extractionStartMs = _uiState.value.entryUpdatedAt ?: System.currentTimeMillis()
             while (true) {
@@ -190,13 +211,10 @@ class ReviewViewModel(
         if (!isLocal) return
 
         val progressFlow = localInferenceProvider?.inferenceProgress ?: return
-
         val devInfo = localInferenceProvider.deviceInfo
 
-        // Device info
         _uiState.update { it.copy(deviceInfo = devInfo) }
 
-        // Progress collection
         progressJob = viewModelScope.launch {
             progressFlow.collect { progress ->
                 _uiState.update {
@@ -224,7 +242,7 @@ class ReviewViewModel(
     }
 
     fun reprocessEntry(provider: ProviderType) {
-        val entryId = _uiState.value.editEntryId ?: return
+        val productId = _uiState.value.editProductId ?: return
         formPrefilled = false
         _uiState.update {
             it.copy(
@@ -238,7 +256,7 @@ class ReviewViewModel(
         }
         viewModelScope.launch {
             val modelName = resolveCurrentModelName(provider)
-            foodEntryDao.requeueEntry(entryId, provider.name, modelName, System.currentTimeMillis())
+            productDao.requeueProduct(productId, provider.name, modelName, System.currentTimeMillis())
         }
     }
 
@@ -253,8 +271,8 @@ class ReviewViewModel(
     }
 
     fun cancelExtraction() {
-        val entryId = _uiState.value.editEntryId ?: return
-        extractionProcessor?.cancelEntry(entryId)
+        val productId = _uiState.value.editProductId ?: return
+        extractionProcessor?.cancelProduct(productId)
     }
 
     fun updateProductName(name: String) {
@@ -301,64 +319,101 @@ class ReviewViewModel(
 
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            if (state.isEditMode && state.editEntryId != null) {
-                val existing = foodEntryDao.getEntryById(state.editEntryId)
-                val entry = FoodEntryEntity(
-                    id = state.editEntryId,
-                    date = state.entryDate ?: existing?.date ?: java.time.LocalDate.now().toString(),
-                    meal = state.meal.name,
-                    productName = state.productName.trim(),
-                    servingSize = state.servingSize.ifBlank { null },
-                    servings = state.servings,
-                    calories = state.calories.toIntOrNull() ?: 0,
-                    proteinGrams = state.protein.toDoubleOrNull() ?: 0.0,
-                    carbsGrams = state.carbs.toDoubleOrNull() ?: 0.0,
-                    fatGrams = state.fat.toDoubleOrNull() ?: 0.0,
-                    source = state.source.name,
-                    imagePath = state.imagePath ?: existing?.imagePath,
-                    extractionState = if (state.extractionState == "FAILED") "ENRICHED" else (state.extractionState ?: existing?.extractionState),
-                    extractionError = null,
-                    extractionProvider = state.extractionProvider ?: existing?.extractionProvider,
-                    extractionModel = state.extractionModel ?: existing?.extractionModel,
-                    extractionAttempts = existing?.extractionAttempts ?: 0,
-                    ocrPreprocessed = existing?.ocrPreprocessed ?: 0,
-                    gpuOffloadPercent = existing?.gpuOffloadPercent,
-                    captureResolution = existing?.captureResolution,
-                    createdAt = state.entryCreatedAt ?: existing?.createdAt ?: now,
-                    updatedAt = now,
+            if (state.isEditMode && state.editProductId != null) {
+                // Update product nutrition
+                val existing = productDao.getProductById(state.editProductId)
+                if (existing != null) {
+                    productDao.updateProduct(
+                        existing.copy(
+                            productName = state.productName.trim(),
+                            servingSize = state.servingSize.ifBlank { null },
+                            calories = state.calories.toIntOrNull() ?: 0,
+                            proteinGrams = state.protein.toDoubleOrNull() ?: 0.0,
+                            carbsGrams = state.carbs.toDoubleOrNull() ?: 0.0,
+                            fatGrams = state.fat.toDoubleOrNull() ?: 0.0,
+                            extractionState = if (state.extractionState == "FAILED") "ENRICHED" else state.extractionState,
+                            extractionError = null,
+                            updatedAt = now,
+                        )
+                    )
+                }
+                // Update item meal/servings if needed
+                if (state.editItemId != null) {
+                    val item = foodItemDao?.getItemById(state.editItemId)
+                    if (item != null) {
+                        foodItemDao?.updateItem(
+                            item.copy(
+                                meal = state.meal.name,
+                                servings = state.servings,
+                                updatedAt = now,
+                            )
+                        )
+                    }
+                }
+            } else if (!state.isEditMode && state.editProductId != null) {
+                // Manual item for existing product — just create FoodItemEntity
+                foodItemDao?.insertItem(
+                    FoodItemEntity(
+                        productId = state.editProductId,
+                        date = java.time.LocalDate.now().toString(),
+                        meal = state.meal.name,
+                        servings = state.servings,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
                 )
-                foodEntryDao.updateEntry(entry)
             } else {
-                val entry = FoodEntryEntity(
-                    date = java.time.LocalDate.now().toString(),
-                    meal = state.meal.name,
+                // New manual product + item
+                val product = ProductEntity(
                     productName = state.productName.trim(),
                     servingSize = state.servingSize.ifBlank { null },
-                    servings = state.servings,
                     calories = state.calories.toIntOrNull() ?: 0,
                     proteinGrams = state.protein.toDoubleOrNull() ?: 0.0,
                     carbsGrams = state.carbs.toDoubleOrNull() ?: 0.0,
                     fatGrams = state.fat.toDoubleOrNull() ?: 0.0,
-                    source = state.source.name,
+                    upc = null,
+                    productImagePath = null,
+                    nutritionImagePath = null,
+                    source = EntrySource.MANUAL.name,
+                    extractionState = "ENRICHED",
                     createdAt = now,
                     updatedAt = now,
                 )
-                foodEntryDao.insertEntry(entry)
+                val productId = productDao.insertProduct(product)
+                foodItemDao?.insertItem(
+                    FoodItemEntity(
+                        productId = productId,
+                        date = java.time.LocalDate.now().toString(),
+                        meal = state.meal.name,
+                        servings = state.servings,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                )
             }
             _uiState.update { it.copy(isSaved = true) }
         }
     }
 
     fun deleteEntry() {
-        val entryId = _uiState.value.editEntryId ?: return
+        val productId = _uiState.value.editProductId ?: return
+        val itemId = _uiState.value.editItemId
         viewModelScope.launch {
-            extractionProcessor?.cancelEntry(entryId)
-            val entry = foodEntryDao.getEntryById(entryId)
-            if (entry?.imagePath != null && capturesDir != null) {
-                val imageFile = File(capturesDir, entry.imagePath)
+            extractionProcessor?.cancelProduct(productId)
+            val product = productDao.getProductById(productId)
+            if (product?.nutritionImagePath != null && capturesDir != null) {
+                val imageFile = File(capturesDir, product.nutritionImagePath)
                 if (imageFile.exists()) imageFile.delete()
             }
-            foodEntryDao.deleteEntry(entryId)
+            if (product?.productImagePath != null && capturesDir != null) {
+                val productFile = File(capturesDir, product.productImagePath)
+                if (productFile.exists()) productFile.delete()
+            }
+            // Delete the item (or product if no item)
+            if (itemId != null) {
+                foodItemDao?.deleteItem(itemId)
+            }
+            productDao.deleteProduct(productId)
             _uiState.update { it.copy(isDeleted = true) }
         }
     }

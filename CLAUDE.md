@@ -41,6 +41,11 @@ Uses semantic-release on the `main` branch with Conventional Commits. CI (GitHub
 - DataStore for model metadata and provider config; `getExternalFilesDir()` for GGUF model files (002-local-llm-inference)
 - Kotlin (Kotlin Gradle Plugin managed), existing C/C++ via NDK (no changes to native layer) + Room (schema migration), CameraX (existing), existing Ktor/DataStore/Compose stack. No new libraries. (003-async-capture-queue)
 - Room SQLite (extended FoodEntryEntity), `getExternalFilesDir("captures")` for JPEG images (003-async-capture-queue)
+- Kotlin (Kotlin Gradle Plugin managed), existing C/C++ via NDK (no changes to native layer) + ML Kit Barcode Scanning (NEW: `com.google.mlkit:barcode-scanning:17.3.0`), Room (schema migration), CameraX (existing), existing Ktor/DataStore/Compose stack (004-barcode-capture-flow)
+- Room SQLite (extended FoodEntryEntity with `upc` + `productImagePath` columns), `getExternalFilesDir("captures")` for JPEG images (004-barcode-capture-flow)
+- Kotlin (managed by Kotlin Gradle Plugin 2.2.10) + Jetpack Compose, Material 3, Room (SQLite), CameraX, ML Kit Barcode Scanning, Coil (image loading), Ktor, DataStore (005-product-entity-separation)
+- Room SQLite (local database), `getExternalFilesDir("captures")` for JPEG images (005-product-entity-separation)
+- Kotlin (managed by Kotlin Gradle Plugin 2.2.10) + Jetpack Compose, Material 3, Room (SQLite), CameraX, ML Kit Barcode Scanning, Coil (image loading), Ktor, DataStore, FileProvider (for camera intents) (005-product-entity-separation)
 
 ## Recent Changes
 - 001-barcode-nutrition-tracker: Added Kotlin (managed by Kotlin Gradle Plugin 2.2.10)

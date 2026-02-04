@@ -8,7 +8,8 @@ import android.content.res.Configuration
 import android.util.Log
 import androidx.room.Room
 import dev.nutting.snacktrack.data.local.SnackTrackDatabase
-import dev.nutting.snacktrack.data.local.dao.FoodEntryDao
+import dev.nutting.snacktrack.data.local.dao.FoodItemDao
+import dev.nutting.snacktrack.data.local.dao.ProductDao
 import dev.nutting.snacktrack.data.local.model.LocalModelStore
 import dev.nutting.snacktrack.data.preferences.ApiKeyStore
 import dev.nutting.snacktrack.data.preferences.EncryptedDataStore
@@ -82,9 +83,10 @@ class AppContainer(context: Application) {
         context,
         SnackTrackDatabase::class.java,
         "snacktrack-db",
-    ).addMigrations(SnackTrackDatabase.MIGRATION_1_2, SnackTrackDatabase.MIGRATION_2_3, SnackTrackDatabase.MIGRATION_3_4, SnackTrackDatabase.MIGRATION_4_5, SnackTrackDatabase.MIGRATION_5_6).build()
+    ).addMigrations(SnackTrackDatabase.MIGRATION_1_2, SnackTrackDatabase.MIGRATION_2_3, SnackTrackDatabase.MIGRATION_3_4, SnackTrackDatabase.MIGRATION_4_5, SnackTrackDatabase.MIGRATION_5_6, SnackTrackDatabase.MIGRATION_6_7, SnackTrackDatabase.MIGRATION_7_8).build()
 
-    val foodEntryDao: FoodEntryDao = database.foodEntryDao()
+    val productDao: ProductDao = database.productDao()
+    val foodItemDao: FoodItemDao = database.foodItemDao()
     val serverConfigDataStore: ServerConfigDataStore = ServerConfigDataStore(context)
     val encryptedDataStore: ApiKeyStore = EncryptedDataStore(context)
     val localModelStore: LocalModelStore = LocalModelStore(context)
@@ -118,7 +120,7 @@ class AppContainer(context: Application) {
     }
 
     val extractionProcessor: ExtractionProcessor = ExtractionProcessor(
-        foodEntryDao = foodEntryDao,
+        productDao = productDao,
         nutritionExtractorFactory = ::nutritionExtractorForProvider,
         capturesDir = capturesDir,
         defaultProvider = { serverConfigDataStore.config.first().providerType },
