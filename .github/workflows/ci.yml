@@ -30,6 +30,7 @@ jobs:
           # Copy only Vulkan headers to isolated location to avoid glibc contamination during NDK cross-compile
           sudo mkdir -p /opt/vulkan-headers
           sudo cp -r /usr/include/vulkan /opt/vulkan-headers/
+          sudo cp -r /usr/include/vk_video /opt/vulkan-headers/
 
       - uses: gradle/actions/setup-gradle@v4
 
