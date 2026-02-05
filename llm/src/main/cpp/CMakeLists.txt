@@ -40,8 +40,9 @@ if(DEFINED ANDROID_ABI)
     foreach(_vk_path "/opt/homebrew/include" "/usr/include" "/usr/local/include")
         if(EXISTS "${_vk_path}/vulkan/vulkan.hpp")
             set(Vulkan_INCLUDE_DIR "${_vk_path}" CACHE PATH "Vulkan headers with C++ bindings")
-            # Also add to global include path since NDK cross-compiler won't search host paths
-            include_directories(SYSTEM "${_vk_path}")
+            # Add to compiler flags directly since include_directories doesn't propagate to subdirectories properly
+            set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -isystem ${_vk_path}" CACHE STRING "" FORCE)
+            set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -isystem ${_vk_path}" CACHE STRING "" FORCE)
             message(STATUS "Found Vulkan C++ headers at: ${_vk_path}")
             break()
         endif()
