@@ -26,9 +26,9 @@ android {
                 arguments += "-DGGML_LLAMAFILE=OFF"
                 arguments += "-DGGML_CPU_KLEIDIAI=OFF"
 
-                // Vulkan C++ headers: Homebrew on macOS, LunarG SDK on Linux CI
+                // Vulkan C++ headers: Homebrew on macOS, isolated headers on Linux CI
                 cppFlags += "-isystem /opt/homebrew/include"
-                cppFlags += "-isystem /usr/include"
+                cppFlags += "-isystem /opt/vulkan-headers"
             }
         }
     }

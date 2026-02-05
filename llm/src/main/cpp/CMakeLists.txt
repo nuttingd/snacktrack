@@ -36,8 +36,8 @@ set(GGML_VULKAN ON CACHE BOOL "" FORCE)
 # Use system-installed Vulkan headers (brew install vulkan-headers) which include both.
 # The actual libvulkan.so comes from the NDK sysroot at runtime.
 if(DEFINED ANDROID_ABI)
-    # Try common paths: Homebrew (macOS) or system (Linux CI)
-    foreach(_vk_path "/opt/homebrew/include" "/usr/include" "/usr/local/include")
+    # Try common paths: Homebrew (macOS) or isolated vulkan headers (Linux CI)
+    foreach(_vk_path "/opt/homebrew/include" "/opt/vulkan-headers" "/usr/local/include")
         if(EXISTS "${_vk_path}/vulkan/vulkan.hpp")
             set(Vulkan_INCLUDE_DIR "${_vk_path}" CACHE PATH "Vulkan headers with C++ bindings")
             # Add to compiler flags directly since include_directories doesn't propagate to subdirectories properly
